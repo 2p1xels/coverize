@@ -29,6 +29,7 @@ select{font:inherit;color:inherit;background:var(--card);padding:4px}
 <h3 style="color:var(--def)">Defenders</h3><div class="row" id="def"></div>
 <h3>Loadout and bot</h3><p class="row"><label>Gun skin <select id="gskin"></select></label><label>Knife <select id="knife"><option>Karambit</option><option>Combat knife</option></select></label><label>Knife skin <select id="kskin"></select></label><label>Bot level <select id="level"><option>Easy</option><option>Medium</option><option>Hard</option></select></label></p>
 <p class="row"><button id="net">Play online</button><button id="bot">Practice vs bot</button><button id="range">Training range</button><button id="gear">Settings</button></p>
+<p class="row"><button id="copyInvite">Copy invite link</button><span id="roomCode"></span></p>
 <p id="status">Connecting to online play…</p>
 <p>WASD move. Mouse aim. Click shoot. 1, 2, 3 or wheel switches weapons. 3 is the knife (right-click for a heavy stab). Y inspects. Right-click or Z zooms snipers. Space jumps. Ctrl or C crouches (use C while moving forward, because Ctrl+W closes the tab). Shift slide. Stand still to shoot straight. Q and E use abilities, X uses your ultimate (6 points). For throws, hold the key to see where it lands, then release. B opens the shop during setup. R reload. Hold F to plant or defuse. M settings.</p>
 </div>
@@ -59,10 +60,42 @@ MAP=grid('#');for(const[key,c]of[['open','.'],['wall','#'],['sa','A'],['sb','B']
 MP.ga=mid(MP.sa);MP.gb=mid(MP.sb);TX=textures(MP.pal)}
 const AG={Blaze:['Dash, Updraft, Overdrive'],Hawk:['Pulse, Sensor, Eagle eye'],Fang:['Flash, Sprint, Quake'],Nova:['Frag, Molotov, Airstrike'],Mist:['Smoke, Cloak, Phantom'],Mason:['Wall, Slow orb, Fortress'],Veil:['Smoke, Flash, Dome'],Patch:['Heal, Shield, Guardian'],Cinder:['Molotov, Sprint, Inferno'],Tripp:['Sensor, Slow orb, Lockdown']};
 const sel={att:'Blaze',def:'Mason'},keys={},seen=new Set();sel.map=0;MAPS.slice(0,4).forEach((m,i)=>{const b=document.createElement('button');b.textContent=m.n;b.className=i?'':'on';b.onclick=()=>{sel.map=i;for(const x of $('map').children)x.className='';b.className='on'};$('map').append(b)});
+const query=new URLSearchParams(location.search),roomId=(query.get('room')||Math.random().toString(36).slice(2,8)).replace(/[^a-z0-9_-]/gi,'').slice(0,24)||'main';
+const storedServer=(()=>{try{return localStorage.getItem('breachlineServer')||''}catch{return''}})();
+const serverSetting=(query.get('server')||storedServer||'wss://coverize-online.onrender.com').replace(/\/$/,'');
+const websocketUrl=serverSetting.replace(/^http/i,'ws')+(serverSetting.endsWith('/ws')?'':'/ws');
+if(!query.get('room')){query.set('room',roomId);history.replaceState(null,'','?'+query.toString())}
+$('roomCode').textContent='Room: '+roomId;
 let mode=null,G=null,E=null,V=null,me={fx:[]},isHost=true,joinT=0,fire=0,slideReq=0,walls=[],smokes=[],room=null,frame=0,shot=0;
 
+function makeRoomClient(){
+  let selfId='self-'+Math.random().toString(36).slice(2); const peers=new Map();
+  let selfPresence={},socket=null,pending=null,ready=false,error=null;
+  const status=s=>{if($('status'))$('status').textContent=s};
+  const client={
+    peers:()=>[{peer:selfId,sameTab:true,kind:'viewer',presence:selfPresence},...Array.from(peers,([peer,presence])=>({peer,sameTab:false,kind:'viewer',presence}))],
+    presence:p=>{selfPresence=p||{};pending=p; if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({type:'presence',presence:selfPresence}))},
+    close:()=>{try{socket?.close()}catch{}},
+    get ready(){return ready},
+    get error(){return error}
+  };
+  if(!('WebSocket' in window)){error='This browser does not support WebSockets';status(error);return client}
+  try{socket=new WebSocket(websocketUrl+'?room='+encodeURIComponent(roomId))}catch(e){error=e?.message||'Could not connect to the online server';status(error);return client}
+  socket.onopen=()=>{ready=true;status('Online server connected. Share the invite link, then press Play online.');if(pending)socket.send(JSON.stringify({type:'presence',presence:pending}))};
+  socket.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return}
+    if(m.type==='welcome'){selfId=m.id||selfId;for(const p of m.peers||[])if(p.id!==selfId)peers.set(p.id,p.presence||{});return}
+    if(m.type==='peer'){if(m.id!==selfId)peers.set(m.id,m.presence||{});return}
+    if(m.type==='leave'){peers.delete(m.id);return}
+    if(m.type==='error'){error=m.message||'Online server rejected the connection';status(error);return}
+  };
+  socket.onerror=()=>{error='Could not reach the online server';status(error)};
+  socket.onclose=()=>{ready=false;if(!error)status('Online server disconnected. Refresh to try again.')};
+  return client
+}
+room=makeRoomClient();
+$('copyInvite').onclick=()=>{const done=()=>{$('status').textContent='Invite link copied. Send it to your friend.'};try{navigator.clipboard.writeText(location.href).then(done).catch(()=>{})}catch{}}
+
 Object.keys(AG).forEach((n,i)=>{const s=i<5?'att':'def',b=document.createElement('button');b.innerHTML='<b>'+n+'</b><br>'+AG[n][0];b.className=sel[s]==n?'on':'';b.onclick=()=>{sel[s]=n;for(const x of $(s).children)x.className='';b.className='on'};$(s).append(b)});
-Promise.resolve(window.claude?.use('room')).then(r=>{room=r||null;$('status').textContent=room?'Online ready. Invite a friend with Share, then both press Play online.':'Online play isn’t available in this view. Practice still works.'});
 
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),dir=(a,b)=>Math.atan2(b.y-a.y,b.x-a.x),norm=a=>Math.atan2(Math.sin(a),Math.cos(a));
 function solid(x,y,z){x|=0;y|=0;const c=MAP[y]?.[x],h=HT[c];return !c||c=='#'||c=='H'||(h&&(z||0)<h-.05)||walls.some(w=>w.x==x&&w.y==y)}
@@ -365,11 +398,11 @@ if(G.ph=='buy'&&G.tl>26)T(MP.n,480,125,46);if(G.ph=='buy')T(`Round ${G.n+1}: ${a
 if(me.dead&&G.ph=='live')T('You are down',480,200,34,'#ff6b6b');
 if(G.ph=='over')T(`${Math.max(...G.sc)>=13?'Match':'Round'} ${G.w==i?'won':'lost'}: ${G.why}`,480,180,34)}
 
-function start(m){if(m=='net'&&!room)return;audio();mode=m;G=V=null;me={fx:[]};isHost=true;E={rn:0};joinT=Date.now();$('menu').style.display='none';C.style.display='block'}
+function start(m){if(m=='net'&&(!room||room.error)){ $('status').textContent='Online is unavailable. Check the server connection and refresh.';return }audio();mode=m;G=V=null;me={fx:[]};isHost=true;E={rn:0};joinT=Date.now();$('menu').style.display='none';C.style.display='block'}
 function menu(o){$('shop').hidden=true;$('opt').hidden=!o;$('leave').hidden=!mode;fire=0;for(const k in keys)keys[k]=0;if(o)document.exitPointerLock?.()}
 $('range').onclick=()=>{dummies=[[18,34],[24,30,1],[30,34],[20,22,1],[28,18],[24,12,1],[16,8],[32,8]].map(([x,y,mv],i)=>({x,y,bx:x,mv,hp:150,ag:i,ta:1.57}));stats={s:0,h:0,hs:0,k:0};start('range')};
 $('net').onclick=()=>start('net');$('bot').onclick=()=>start('bot');$('gear').onclick=()=>menu(true);$('close').onclick=()=>menu(false);
-$('leave').onclick=()=>{mode=null;menu(false);C.style.display='none';$('menu').style.display='';room?.presence({j:null,G:null}).catch(()=>{})};
+$('leave').onclick=()=>{mode=null;menu(false);C.style.display='none';$('menu').style.display='';room?.presence({j:null,G:null})};
 addEventListener('keydown',e=>{if(e.code=='KeyM'){menu($('opt').hidden);return}if(e.code=='Escape'){if(!$('shop').hidden)shop(false);else menu(true);return}
 if(!mode||!$('opt').hidden)return;keys[e.code]=1;e.preventDefault();if(e.repeat)return;
 if(e.code.startsWith('Shift'))slideReq=1;{const k=['KeyQ','KeyE','KeyX'].indexOf(e.code);if(k>=0)ability(k)}if(e.code=='KeyB'&&(G?.ph=='buy'||mode=='range'))shop($('shop').hidden);if(e.code=='KeyY'&&me.am)me.insp=2.4;if(e.code=='KeyR')reload();if(e.code=='KeyZ')zoom();const n=['Digit1','Digit2','Digit3'].indexOf(e.code);if(n>=0)swap(n)});

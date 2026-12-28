@@ -1,0 +1,16 @@
+{
+  "name": "breachline-online-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WebSocket room relay for the Breachline 1v1 game",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
